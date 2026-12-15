@@ -92,12 +92,18 @@ viva_gen: VivaGenerator = services["viva"]
 
 # ---------------- Cached Fast Lookups ----------------
 @st.cache_data(ttl=25, show_spinner=False)
-def get_ollama_status() -> Tuple[bool, List[str], str]:
-    """Check Ollama health once every 25s with a 2s timeout so tab switches stay instant."""
-    models = pipeline.llm.list_local_models(ttl_sec=20.0)
-    ok = len(models) > 0 or pipeline.llm._ping()
-    active = pipeline.llm.resolve_active_model() if ok else settings.ollama_model
-    return ok, models, active
+def get_llm_status(provider_key: str, has_groq_key: bool) -> Tuple[bool, List[str], str, str]:
+    """Check active LLM provider (Groq Cloud or local Ollama) with caching."""
+    active_provider = pipeline.llm.active_provider()
+    if active_provider == "groq":
+        ok = pipeline.llm.groq.is_available()
+        models = pipeline.llm.groq.list_models(ttl_sec=60.0) if ok else list(settings.groq_recommended_models)
+        active = pipeline.llm.groq.resolve_active_model()
+        return ok, models, active, "groq"
+    models = pipeline.llm.ollama.list_local_models(ttl_sec=20.0)
+    ok = len(models) > 0 or pipeline.llm.ollama._ping()
+    active = pipeline.llm.ollama.resolve_active_model() if ok else settings.ollama_model
+    return ok, models, active, "ollama"
 
 
 @st.cache_data(ttl=10, show_spinner=False)
@@ -144,11 +150,29 @@ def invalidate_data_cache() -> None:
 
 # Initialize session state defaults
 user_profile = get_cached_user()
-ollama_ok, installed_models, default_model = get_ollama_status()
+if "llm_provider" not in st.session_state:
+    st.session_state["llm_provider"] = settings.llm_provider
+if "groq_api_key" not in st.session_state:
+    st.session_state["groq_api_key"] = ""
+
+pipeline.llm.set_provider(st.session_state["llm_provider"])
+if st.session_state["groq_api_key"]:
+    pipeline.llm.set_groq_api_key(st.session_state["groq_api_key"])
+
+llm_ok, installed_models, default_model, active_provider = get_llm_status(
+    st.session_state["llm_provider"],
+    pipeline.llm.groq.is_available(),
+)
 
 if "language" not in st.session_state:
     st.session_state["language"] = user_profile.get("preferred_language", "English")
 if "selected_model" not in st.session_state:
+    st.session_state["selected_model"] = default_model
+elif active_provider == "groq" and (
+    st.session_state["selected_model"] == settings.ollama_model
+    or st.session_state["selected_model"] in settings.recommended_models
+    or ":latest" in st.session_state["selected_model"]
+):
     st.session_state["selected_model"] = default_model
 if "top_k" not in st.session_state:
     st.session_state["top_k"] = settings.top_k
@@ -209,9 +233,14 @@ def render_doc_selector(key_prefix: str) -> List[str] | None:
 # ---------------- Sidebar Navigation ----------------
 with st.sidebar:
     st.title("📚 Study Assistant")
-    st.caption("Local RAG + NLP Learning Companion")
+    st.caption("Cloud Groq + Local Ollama RAG Companion")
 
-    if ollama_ok:
+    if llm_ok and active_provider == "groq":
+        st.success(f"Groq Cloud Online | `{st.session_state['selected_model']}`")
+        if st.button("🔄 Refresh Models"):
+            get_llm_status.clear()
+            st.rerun()
+    elif llm_ok:
         st.success(f"Ollama Online | `{st.session_state['selected_model']}`")
         sb_c1, sb_c2 = st.columns(2)
         if sb_c1.button("⚡ Warm Up", help="Preload LLM into GPU/RAM for faster replies"):
@@ -221,12 +250,25 @@ with st.sidebar:
                 else:
                     st.toast("Could not warm up model.", icon="⚠️")
         if sb_c2.button("🔄 Refresh"):
-            get_ollama_status.clear()
+            get_llm_status.clear()
             st.rerun()
     else:
-        st.warning("Ollama Offline (extractive fallback active)")
-        if st.button("🔄 Check Ollama"):
-            get_ollama_status.clear()
+        st.warning("LLM Offline (extractive fallback active)")
+        with st.expander("🔑 Connect Groq API Key"):
+            sidebar_key = st.text_input(
+                "Groq API Key",
+                value=st.session_state["groq_api_key"],
+                type="password",
+                placeholder="gsk_...",
+                help="Free API key from console.groq.com (or set GROQ_API_KEY in Streamlit Secrets).",
+            )
+            if st.button("Connect Groq", type="primary"):
+                st.session_state["groq_api_key"] = sidebar_key.strip()
+                pipeline.llm.set_groq_api_key(st.session_state["groq_api_key"])
+                get_llm_status.clear()
+                st.rerun()
+        if st.button("🔄 Check LLM"):
+            get_llm_status.clear()
             st.rerun()
 
     nav_options = [
@@ -788,15 +830,56 @@ elif page == "Settings":
             index=0 if user_profile.get("preferred_language", "English") == "English" else 1,
         )
 
-        model_choices = installed_models or settings.recommended_models
+        provider_options = ["auto", "groq", "ollama"]
+        chosen_provider = st.selectbox(
+            "LLM Provider",
+            options=provider_options,
+            index=provider_options.index(st.session_state["llm_provider"])
+            if st.session_state["llm_provider"] in provider_options
+            else 0,
+            format_func=lambda p: {
+                "auto": "Auto (Groq Cloud if API key is set, else local Ollama)",
+                "groq": "Groq Cloud API",
+                "ollama": "Ollama (Local)",
+            }[p],
+        )
+        groq_key_input = st.text_input(
+            "Groq API Key (optional session override)",
+            value=st.session_state["groq_api_key"],
+            type="password",
+            placeholder="gsk_... (leave blank to use GROQ_API_KEY secret/env)",
+        )
+
+        if chosen_provider == "groq" or (
+            chosen_provider == "auto" and (groq_key_input.strip() or pipeline.llm.groq.is_available())
+        ):
+            model_choices = (
+                installed_models
+                if active_provider == "groq" and installed_models
+                else list(settings.groq_recommended_models)
+            )
+            model_label = "Groq Cloud LLM Model"
+            model_caption = (
+                "Cloud tip: `llama-3.1-8b-instant` offers lowest latency; "
+                "`llama-3.3-70b-versatile` gives deeper reasoning."
+            )
+        else:
+            model_choices = (
+                installed_models
+                if active_provider == "ollama" and installed_models
+                else list(settings.recommended_models)
+            )
+            model_label = "Ollama LLM Model"
+            model_caption = (
+                "Hardware tip: For 4 GB VRAM GPUs (e.g., NVIDIA T600), compact 1.5B–3B quantized models "
+                "like `llmgpu:latest`, `qwen2.5:3b`, `qwen2.5:1.5b`, or `llama3.2:3b` give optimal speed."
+            )
+
         current_model = st.session_state["selected_model"]
         if current_model not in model_choices:
-            model_choices = [current_model] + model_choices
-        chosen_model = st.selectbox("Ollama LLM Model", options=model_choices, index=model_choices.index(current_model))
-        st.caption(
-            "Hardware tip: For 4 GB VRAM GPUs (e.g., NVIDIA T600), compact 1.5B–3B quantized models "
-            "like `llmgpu:latest`, `qwen2.5:3b`, `qwen2.5:1.5b`, or `llama3.2:3b` give optimal speed."
-        )
+            current_model = model_choices[0]
+        chosen_model = st.selectbox(model_label, options=model_choices, index=model_choices.index(current_model))
+        st.caption(model_caption)
 
         col_s1, col_s2 = st.columns(2)
         top_k = col_s1.slider("Top-K Retrieved Chunks", 2, 10, int(st.session_state["top_k"]))
@@ -815,6 +898,14 @@ elif page == "Settings":
         if st.form_submit_button("Save Settings", type="primary"):
             db.update_user_profile(display_name, default_lang)
             st.session_state["language"] = default_lang
+            st.session_state["llm_provider"] = chosen_provider
+            st.session_state["groq_api_key"] = groq_key_input.strip()
+            pipeline.llm.set_provider(chosen_provider)
+            pipeline.llm.set_groq_api_key(st.session_state["groq_api_key"])
+            if pipeline.llm.active_provider() == "groq":
+                pipeline.llm.groq.model = chosen_model
+            else:
+                pipeline.llm.ollama.model = chosen_model
             st.session_state["selected_model"] = chosen_model
             st.session_state["top_k"] = top_k
             st.session_state["sim_threshold"] = sim_thresh
@@ -823,8 +914,10 @@ elif page == "Settings":
             st.session_state["num_ctx"] = num_ctx
             st.session_state["max_context_chars"] = max_ctx_chars
             st.session_state["use_hybrid"] = use_hybrid
+            get_llm_status.clear()
             invalidate_data_cache()
             st.success("Settings saved!")
+            st.rerun()
 
     st.divider()
     st.subheader("🔒 Privacy & Storage Info")

@@ -12,6 +12,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
+def get_env_or_secret(key: str, default: str = "") -> str:
+    """Read a config value from environment variables, falling back to Streamlit secrets."""
+    env_val = os.getenv(key, "").strip()
+    if env_val:
+        return env_val
+    try:
+        import streamlit as st
+
+        if key in st.secrets:
+            secret_val = str(st.secrets[key]).strip()
+            if secret_val:
+                return secret_val
+    except Exception:
+        pass
+    return default
+
+
 def _detect_tesseract() -> str:
     """Locate Tesseract binary from env, PATH, or standard Windows install paths."""
     env_cmd = os.getenv("TESSERACT_CMD", "").strip()
@@ -73,6 +90,24 @@ class Settings:
     use_hybrid_search: bool = os.getenv("USE_HYBRID_SEARCH", "true").lower() == "true"
     hybrid_semantic_weight: float = float(os.getenv("HYBRID_SEMANTIC_WEIGHT", "0.72"))
     max_context_chars: int = int(os.getenv("MAX_CONTEXT_CHARS", "5500"))
+
+    # LLM Provider Routing ("auto", "groq", or "ollama")
+    llm_provider: str = get_env_or_secret("LLM_PROVIDER", "auto").lower()
+
+    # Groq Cloud LLM (OpenAI-compatible REST API)
+    groq_api_key: str = get_env_or_secret("GROQ_API_KEY", "")
+    groq_base_url: str = get_env_or_secret("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+    groq_model: str = get_env_or_secret("GROQ_MODEL", "llama-3.1-8b-instant")
+    groq_temperature: float = float(get_env_or_secret("GROQ_TEMPERATURE", "0.2"))
+    groq_timeout_sec: int = int(get_env_or_secret("GROQ_TIMEOUT_SEC", "60"))
+    groq_recommended_models: list[str] = field(
+        default_factory=lambda: [
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "qwen/qwen3-32b",
+            "gemma2-9b-it",
+        ]
+    )
 
     # Ollama LLM
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")

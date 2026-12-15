@@ -14,7 +14,7 @@ from database.models import DocumentRecord
 from document_processing.loader import load_document
 from rag.chunking import chunk_extracted_document
 from rag.embeddings import EmbeddingModel
-from rag.llm import LLMClientError, OllamaLLMClient
+from rag.llm import LLMClientError, OllamaLLMClient, UnifiedLLMClient
 from rag.retriever import HybridRetriever
 from rag.vector_store import FaissVectorStore
 from utils.citations import Citation, build_citations
@@ -61,13 +61,13 @@ class RAGPipeline:
         self,
         db: DatabaseManager | None = None,
         vector_store: FaissVectorStore | None = None,
-        llm_client: OllamaLLMClient | None = None,
+        llm_client: UnifiedLLMClient | OllamaLLMClient | None = None,
     ) -> None:
         self.db = db or DatabaseManager()
         self.embedder = EmbeddingModel()
         self.vector_store = vector_store or FaissVectorStore(embedding_model=self.embedder)
         self.retriever = HybridRetriever(self.vector_store)
-        self.llm = llm_client or OllamaLLMClient()
+        self.llm = llm_client or UnifiedLLMClient()
 
     def ingest_document(
         self,
@@ -270,7 +270,7 @@ class RAGPipeline:
         if error_note:
             prefix = f"⚠️ {error_note}. Showing top grounded passages instead:\n\n"
         elif use_llm:
-            prefix = "⚠️ Local Ollama LLM is currently offline. Showing top grounded passages:\n\n"
+            prefix = "⚠️ LLM is currently offline (configure Groq API key or local Ollama). Showing top grounded passages:\n\n"
         else:
             prefix = "Top retrieved grounded passages:\n\n"
         return prefix + "\n".join(snippets)
@@ -311,7 +311,7 @@ class RAGPipeline:
                 answer_text = self._extractive_fallback(
                     prep["citations"],
                     prep["use_llm"],
-                    error_note=f"Local LLM unavailable ({exc}). Check Settings or run `ollama pull`",
+                    error_note=f"LLM unavailable ({exc}). Check Settings or API key",
                 )
         else:
             answer_text = self._extractive_fallback(prep["citations"], prep["use_llm"])
@@ -392,7 +392,7 @@ class RAGPipeline:
                         yield self._extractive_fallback(
                             prep["citations"],
                             prep["use_llm"],
-                            error_note=f"Local LLM unavailable ({exc}). Check Settings or run `ollama pull`",
+                            error_note=f"LLM unavailable ({exc}). Check Settings or API key",
                         )
                     else:
                         yield f"\n\n⚠️ Stream interrupted: {exc}"

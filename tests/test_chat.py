@@ -166,3 +166,94 @@ def test_missing_ollama_model_graceful_fallback_and_full_delete(tmp_path, monkey
     assert list(settings.upload_dir.glob(f"{rec.doc_id}_*")) == []
     assert pipeline.vector_store.total_chunks == 0
     assert db.get_document(rec.doc_id) is None
+
+
+def test_groq_cloud_client_routing_and_streaming(tmp_path, monkeypatch):
+    """Verify UnifiedLLMClient routes to Groq when configured and streams SSE chunks."""
+    import json
+    from rag.llm import GroqLLMClient, LLMClientError, UnifiedLLMClient
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    client_no_key = UnifiedLLMClient(provider="auto")
+    assert client_no_key.active_provider() == "ollama"
+
+    captured = {}
+
+    class _FakeResponse:
+        def __init__(self, status_code=200, payload=None, lines=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self._lines = lines or []
+            self.text = json.dumps(self._payload)
+
+        def json(self):
+            return self._payload
+
+        def read(self):
+            return self.text.encode("utf-8")
+
+        def iter_lines(self):
+            yield from self._lines
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    class _FakeHttpxClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            captured["post_url"] = url
+            captured["post_json"] = json
+            return _FakeResponse(
+                200,
+                {"choices": [{"message": {"content": "BST search takes O(log n) [bst.txt, Page 1]."}}]},
+            )
+
+        def stream(self, method, url, headers=None, json=None):
+            captured["stream_json"] = json
+            lines = [
+                'data: {"choices": [{"delta": {"content": "Hello "}}]}',
+                'data: {"choices": [{"delta": {"content": "Groq!"}}]}',
+                "data: [DONE]",
+            ]
+            return _FakeResponse(200, lines=lines)
+
+    import rag.llm as llm_mod
+    monkeypatch.setattr(llm_mod.httpx, "Client", _FakeHttpxClient)
+
+    groq = GroqLLMClient(api_key="gsk_test_123", model="llama-3.1-8b-instant")
+    router = UnifiedLLMClient(provider="auto", groq_client=groq)
+    assert router.active_provider() == "groq"
+    assert router.is_available() is True
+
+    # Ollama tag should coerce to Groq model
+    out = router.generate("sys", "usr", model="llmgpu:latest")
+    assert "O(log n)" in out
+    assert captured["post_json"]["model"] == "llama-3.1-8b-instant"
+
+    streamed = "".join(router.stream_generate("sys", "usr"))
+    assert streamed == "Hello Groq!"
+    assert captured["stream_json"]["stream"] is True
+
+    # Error response raises LLMClientError
+    class _ErrorHttpxClient(_FakeHttpxClient):
+        def post(self, url, headers=None, json=None):
+            return _FakeResponse(401, {"error": {"message": "Invalid API Key"}})
+
+    monkeypatch.setattr(llm_mod.httpx, "Client", _ErrorHttpxClient)
+    try:
+        router.generate("sys", "usr")
+        assert False, "Expected LLMClientError for 401"
+    except LLMClientError as exc:
+        assert "Invalid API Key" in str(exc)
