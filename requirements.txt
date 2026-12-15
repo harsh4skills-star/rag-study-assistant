@@ -1,0 +1,35 @@
+# Frontend
+streamlit>=1.40.0
+
+# Document Processing & OCR
+pymupdf>=1.25.0
+python-docx>=1.1.0
+python-pptx>=1.0.0
+pandas>=2.2.0
+pillow>=10.0.0
+pytesseract>=0.3.13
+rapidocr-onnxruntime>=1.4.0
+reportlab>=4.2.0
+
+# NLP & Embeddings
+nltk>=3.9.0
+spacy>=3.8.0
+sentence-transformers>=3.3.0
+rank-bm25>=0.2.2
+
+# Vector Database & RAG
+faiss-cpu>=1.9.0
+chromadb>=0.6.0
+langchain>=0.3.0
+langchain-community>=0.3.0
+langchain-text-splitters>=0.3.0
+langchain-ollama>=0.2.0
+ollama>=0.4.0
+
+# Visualization
+matplotlib>=3.9.0
+plotly>=5.24.0
+
+# Utilities & Testing
+python-dotenv>=1.0.0
+pytest>=8.3.0

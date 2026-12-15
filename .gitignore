@@ -1,0 +1,17 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment & secrets
+.env
+.streamlit/secrets.toml
+
+# Local runtime data & generated archives
+data/uploads/
+data/vector_store/
+data/*.db
+outputs/
